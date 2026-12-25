@@ -1,0 +1,35 @@
+# Build outputs & extracted game assets
+/vog
+/build/
+/m32/build/
+/game/
+/hd_gfx/
+hd_gfx/
+core.*
+*.o
+*.d
+*.a
+*.exe
+*.dll
+*.iso
+*.nrg
+*.cue
+*.ppm
+*.tfes
+*.tfem
+
+# Python / editor / OS noise
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
+*.swp
+*~
+.vscode/
+.idea/
+
+# Secrets
+.env
+.env.*
+*.pem
+*.key
