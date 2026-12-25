@@ -2345,6 +2345,243 @@ static bool frustum_sphere_visible(const float planes[6][4], float cx, float cy,
     return true;
 }
 
+/* ==========================================================================
+ * Projected Ground Cursor Decal (Sutherland-Hodgman OBB triangle clipper)
+ * Projects move_target_sprite smoothly onto nearby world terrain & meshes
+ * so the ground ring hugs hills, curbs, stairs, and ridges without cutoff.
+ * ========================================================================== */
+
+typedef struct DecalLocalVert {
+    float c[3]; /* normalized decal-box coords (u, v, w) in [-1, +1] */
+} DecalLocalVert;
+
+static int decal_clip_plane(const DecalLocalVert *in, int in_n, DecalLocalVert *out,
+                            int axis, float sign) {
+    if (in_n < 3) return 0;
+    int out_n = 0;
+    DecalLocalVert prev = in[in_n - 1];
+    float prev_d = 1.0f - sign * prev.c[axis]; /* >= 0 is inside */
+    for (int i = 0; i < in_n; i++) {
+        DecalLocalVert cur = in[i];
+        float cur_d = 1.0f - sign * cur.c[axis];
+        bool prev_in = (prev_d >= 0.0f);
+        bool cur_in  = (cur_d >= 0.0f);
+        if (prev_in != cur_in) {
+            float denom = prev_d - cur_d;
+            float t = (fabsf(denom) > 1e-8f) ? (prev_d / denom) : 0.0f;
+            if (t < 0.0f) t = 0.0f; else if (t > 1.0f) t = 1.0f;
+            DecalLocalVert iv;
+            iv.c[0] = prev.c[0] + (cur.c[0] - prev.c[0]) * t;
+            iv.c[1] = prev.c[1] + (cur.c[1] - prev.c[1]) * t;
+            iv.c[2] = prev.c[2] + (cur.c[2] - prev.c[2]) * t;
+            if (out_n < 12) out[out_n++] = iv;
+        }
+        if (cur_in && out_n < 12) {
+            out[out_n++] = cur;
+        }
+        prev = cur;
+        prev_d = cur_d;
+    }
+    return out_n;
+}
+
+int vog_decal_clip_tri(const float p0[3], const float p1[3], const float p2[3],
+                       const float center[3], const float u_axis[3], const float v_axis[3],
+                       const float n_axis[3], float hx, float hy, float hz,
+                       bool double_sided, float out_uv[][2], float out_pos[][3], float out_fade[],
+                       int max_out) {
+    /* Blitz3D LH CW outward triangle normal */
+    float e1x = p1[0] - p0[0], e1y = p1[1] - p0[1], e1z = p1[2] - p0[2];
+    float e2x = p2[0] - p0[0], e2y = p2[1] - p0[1], e2z = p2[2] - p0[2];
+    float tnx = e1y * e2z - e1z * e2y;
+    float tny = e1z * e2x - e1x * e2z;
+    float tnz = e1x * e2y - e1y * e2x;
+    float tnl = sqrtf(tnx * tnx + tny * tny + tnz * tnz);
+    if (tnl < 1e-7f) return 0;
+    tnx /= tnl; tny /= tnl; tnz /= tnl;
+
+    float ndot = tnx * n_axis[0] + tny * n_axis[1] + tnz * n_axis[2];
+    if (double_sided && ndot < -0.10f) {
+        tnx = -tnx; tny = -tny; tnz = -tnz;
+        ndot = -ndot;
+    }
+    /* Reject backfaces and near-vertical grazing walls to prevent smearing */
+    if (ndot <= 0.10f) return 0;
+
+    float inv_hx = 1.0f / hx, inv_hy = 1.0f / hy, inv_hz = 1.0f / hz;
+    const float *pts[3] = { p0, p1, p2 };
+    DecalLocalVert buf_a[12], buf_b[12];
+    for (int k = 0; k < 3; k++) {
+        float dx = pts[k][0] - center[0];
+        float dy = pts[k][1] - center[1];
+        float dz = pts[k][2] - center[2];
+        buf_a[k].c[0] = (dx * u_axis[0] + dy * u_axis[1] + dz * u_axis[2]) * inv_hx;
+        buf_a[k].c[1] = (dx * v_axis[0] + dy * v_axis[1] + dz * v_axis[2]) * inv_hy;
+        buf_a[k].c[2] = (dx * n_axis[0] + dy * n_axis[1] + dz * n_axis[2]) * inv_hz;
+    }
+
+    int n = 3;
+    n = decal_clip_plane(buf_a, n, buf_b, 0, +1.0f); if (n < 3) return 0;
+    n = decal_clip_plane(buf_b, n, buf_a, 0, -1.0f); if (n < 3) return 0;
+    n = decal_clip_plane(buf_a, n, buf_b, 1, +1.0f); if (n < 3) return 0;
+    n = decal_clip_plane(buf_b, n, buf_a, 1, -1.0f); if (n < 3) return 0;
+    n = decal_clip_plane(buf_a, n, buf_b, 2, +1.0f); if (n < 3) return 0;
+    n = decal_clip_plane(buf_b, n, buf_a, 2, -1.0f); if (n < 3) return 0;
+
+    if (n > max_out) n = max_out;
+    const float lift = 0.015f;
+    for (int i = 0; i < n; i++) {
+        float ul = buf_a[i].c[0], vl = buf_a[i].c[1], wl = buf_a[i].c[2];
+        out_uv[i][0] = 0.5f + 0.5f * ul;
+        out_uv[i][1] = 0.5f - 0.5f * vl;
+        out_pos[i][0] = center[0] + ul * hx * u_axis[0] + vl * hy * v_axis[0] + wl * hz * n_axis[0] + tnx * lift;
+        out_pos[i][1] = center[1] + ul * hx * u_axis[1] + vl * hy * v_axis[1] + wl * hz * n_axis[1] + tny * lift;
+        out_pos[i][2] = center[2] + ul * hx * u_axis[2] + vl * hy * v_axis[2] + wl * hz * n_axis[2] + tnz * lift;
+        float aw = fabsf(wl);
+        float f = 1.0f;
+        if (aw > 0.65f) {
+            float t = (aw - 0.65f) / 0.35f;
+            if (t > 1.0f) t = 1.0f;
+            f = 1.0f - t * t * (3.0f - 2.0f * t);
+        }
+        out_fade[i] = f;
+    }
+    return n;
+}
+
+static int render_projected_cursor_decal(const BBEntity *e, float er, float eg, float eb, float alpha) {
+    const float *wm = e->world_mat;
+    float u_ax[3] = { wm[0], wm[1], wm[2] };
+    float v_ax[3] = { wm[4], wm[5], wm[6] };
+    float n_ax[3] = { -wm[8], -wm[9], -wm[10] };
+    float lu = sqrtf(u_ax[0]*u_ax[0] + u_ax[1]*u_ax[1] + u_ax[2]*u_ax[2]);
+    float lv = sqrtf(v_ax[0]*v_ax[0] + v_ax[1]*v_ax[1] + v_ax[2]*v_ax[2]);
+    float ln = sqrtf(n_ax[0]*n_ax[0] + n_ax[1]*n_ax[1] + n_ax[2]*n_ax[2]);
+    if (lu < 1e-5f || lv < 1e-5f || ln < 1e-5f) return 0;
+    for (int k = 0; k < 3; k++) { u_ax[k] /= lu; v_ax[k] /= lv; n_ax[k] /= ln; }
+
+    float hx = fabsf(e->spr_sx) * lu;
+    float hy = fabsf(e->spr_sy) * lv;
+    if (hx < 1e-4f || hy < 1e-4f) return 0;
+    float hz = (hx > hy ? hx : hy) * 1.4f;
+    if (hz < 0.5f) hz = 0.5f;
+
+    if (e->spr_angle != 0.0f) {
+        float rad = e->spr_angle * (3.14159265358979323846f / 180.0f);
+        float ca = cosf(rad), sa = sinf(rad);
+        float nu[3], nv[3];
+        for (int k = 0; k < 3; k++) {
+            nu[k] = ca * u_ax[k] + sa * v_ax[k];
+            nv[k] = -sa * u_ax[k] + ca * v_ax[k];
+        }
+        memcpy(u_ax, nu, sizeof(nu));
+        memcpy(v_ax, nv, sizeof(nv));
+    }
+
+    float center[3];
+    for (int k = 0; k < 3; k++) {
+        center[k] = wm[12 + k] - e->spr_hx * hx * u_ax[k] - e->spr_hy * hy * v_ax[k];
+    }
+
+    float dmin[3], dmax[3];
+    for (int k = 0; k < 3; k++) {
+        float ext = fabsf(u_ax[k]) * hx + fabsf(v_ax[k]) * hy + fabsf(n_ax[k]) * hz;
+        dmin[k] = center[k] - ext;
+        dmax[k] = center[k] + ext;
+    }
+
+    int tris_emitted = 0;
+    glEnable(GL_POLYGON_OFFSET_FILL);
+    glPolygonOffset(-2.0f, -2.0f);
+    glBegin(GL_TRIANGLES);
+
+    for (int32_t i = 1; i <= g_max_ent; i++) {
+        BBEntity *t = &g_entities[i];
+        if (!t->used || (t->kind != ENT_MESH && t->kind != ENT_TERRAIN)) continue;
+        if (t->alpha <= 0.001f || t->order != 0 || t->bone_count > 0 || t->surf_count <= 0) continue;
+        if (t->blend == 3 || t->blend == 2) continue;
+        if (!vog_ent_effectively_visible(i)) continue;
+
+        vog_ent_update_world_mat(i);
+        if (!t->is_plane) {
+            if (!t->aabb_valid) vog_ent_recompute_aabb(i);
+            float emin[3], emax[3];
+            transform_local_aabb(t->world_mat, t->aabb_min, t->aabb_max, emin, emax);
+            if (emax[0] < dmin[0] || emin[0] > dmax[0] ||
+                emax[1] < dmin[1] || emin[1] > dmax[1] ||
+                emax[2] < dmin[2] || emin[2] > dmax[2]) {
+                continue;
+            }
+        }
+
+        for (int s = 0; s < t->surf_count; s++) {
+            BBSurface *sf = &g_surfaces[t->surfs[s]];
+            if (sf->skinned || sf->i_count < 3 || sf->v_count <= 0) continue;
+            BBBrush *br = sf->has_brush ? &sf->brush : NULL;
+            float ca = t->alpha * (br ? br->alpha : 1.0f);
+            if (ca <= 0.001f) continue;
+            int sblend = (t->blend != 1) ? t->blend : (br ? br->blend : 1);
+            if (sblend == 3 || sblend == 2) continue;
+            bool dbl = (((t->fx | (br ? br->fx : 0)) & 16) != 0);
+
+            bool is_patched_tr = (t->kind == ENT_TERRAIN && t->terrain && t->terrain->patch_count > 0 && s == 0);
+            int pass_cnt = is_patched_tr ? t->terrain->patch_count : 1;
+            for (int pi = 0; pi < pass_cnt; pi++) {
+                const uint32_t *idx_arr = sf->indices;
+                int idx_cnt = sf->i_count;
+                if (is_patched_tr) {
+                    const BBTerrainPatch *p = &t->terrain->patches[pi];
+                    float pmin[3], pmax[3];
+                    transform_local_aabb(t->world_mat, p->aabb_min, p->aabb_max, pmin, pmax);
+                    if (pmax[0] < dmin[0] || pmin[0] > dmax[0] ||
+                        pmax[1] < dmin[1] || pmin[1] > dmax[1] ||
+                        pmax[2] < dmin[2] || pmin[2] > dmax[2]) {
+                        continue;
+                    }
+                    idx_arr = t->terrain->patch_indices + p->idx_offset;
+                    idx_cnt = p->idx_count;
+                }
+
+                for (int ti = 0; ti + 2 < idx_cnt; ti += 3) {
+                    const BBVertex *v0 = &sf->verts[idx_arr[ti]];
+                    const BBVertex *v1 = &sf->verts[idx_arr[ti + 1]];
+                    const BBVertex *v2 = &sf->verts[idx_arr[ti + 2]];
+                    float p0[3], p1[3], p2[3];
+                    vog_mat4_transform_pt(t->world_mat, v0->x, v0->y, v0->z, &p0[0], &p0[1], &p0[2]);
+                    vog_mat4_transform_pt(t->world_mat, v1->x, v1->y, v1->z, &p1[0], &p1[1], &p1[2]);
+                    vog_mat4_transform_pt(t->world_mat, v2->x, v2->y, v2->z, &p2[0], &p2[1], &p2[2]);
+
+                    if (fmaxf(p0[0], fmaxf(p1[0], p2[0])) < dmin[0] || fminf(p0[0], fminf(p1[0], p2[0])) > dmax[0] ||
+                        fmaxf(p0[1], fmaxf(p1[1], p2[1])) < dmin[1] || fminf(p0[1], fminf(p1[1], p2[1])) > dmax[1] ||
+                        fmaxf(p0[2], fmaxf(p1[2], p2[2])) < dmin[2] || fminf(p0[2], fminf(p1[2], p2[2])) > dmax[2]) {
+                        continue;
+                    }
+
+                    float uv[12][2], pos[12][3], fade[12];
+                    int pn = vog_decal_clip_tri(p0, p1, p2, center, u_ax, v_ax, n_ax,
+                                                hx, hy, hz, dbl, uv, pos, fade, 12);
+                    if (pn < 3) continue;
+                    for (int k = 1; k + 1 < pn; k++) {
+                        int idx3[3] = { 0, k, k + 1 };
+                        for (int m = 0; m < 3; m++) {
+                            int q = idx3[m];
+                            float f = fade[q];
+                            glColor4f(er * f, eg * f, eb * f, alpha * f);
+                            glTexCoord2f(uv[q][0], uv[q][1]);
+                            glVertex3f(pos[q][0], pos[q][1], pos[q][2]);
+                        }
+                        tris_emitted++;
+                    }
+                }
+            }
+        }
+    }
+
+    glEnd();
+    glDisable(GL_POLYGON_OFFSET_FILL);
+    return tris_emitted;
+}
+
 static void render_entity_3d(int32_t h, const float view_mat[16], const BBEntity *cam,
                              const float frustum[6][4],
                              bool alpha_pass, bool allow_depth_write, bool force_both_passes) {
@@ -2394,6 +2631,39 @@ static void render_entity_3d(int32_t h, const float view_mat[16], const BBEntity
             float ry = fabsf(sy) * (e->spr_view_mode == 1 ? 1.0f : esy) * m_hy;
             float rad = sqrtf(rx * rx + ry * ry) + 0.5f;
             if (!frustum_sphere_visible(frustum, e->world_mat[12], e->world_mat[13], e->world_mat[14], rad)) {
+                return;
+            }
+        }
+
+        /* Projected ground decal for move_target_sprite: drape smoothly across
+         * nearby terrain/mesh polygons instead of clipping off as a flat quad! */
+        bool is_ground_cursor = (_vg_res && h == _vg_res->move_target_sprite && e->spr_view_mode == 2 && e->order == 0);
+        if (is_ground_cursor) {
+            glDisable(GL_LIGHTING);
+            glDisable(GL_CULL_FACE);
+            bool spr_fog = !((fx & 8) || cam->cam_fog_mode == 0 || g_vog_cfg.no_fog);
+            if (spr_fog) glEnable(GL_FOG);
+            else         glDisable(GL_FOG);
+            if (cutout) { glEnable(GL_ALPHA_TEST); glAlphaFunc(GL_GREATER, 0.5f); }
+            else        { glDisable(GL_ALPHA_TEST); }
+            if (is_trans) {
+                glEnable(GL_BLEND);
+                glDepthMask(GL_FALSE);
+                if (blend == 3) glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+                else if (blend == 2) glBlendFunc(GL_DST_COLOR, GL_ZERO);
+                else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            } else {
+                glDisable(GL_BLEND);
+                glDepthMask(allow_depth_write ? GL_TRUE : GL_FALSE);
+            }
+            int sm0 = gl_bind_tex_stage(0, e->tex[0], e->tex_frame[0]);
+            int sm1 = gl_bind_tex_stage(1, 0, 0);
+            fog_shader_apply(spr_fog, sm0, sm1, cutout);
+            int dt = render_projected_cursor_decal(e, er, eg, eb, alpha);
+            if (dt > 0) {
+                glDisable(GL_ALPHA_TEST);
+                glDepthMask(allow_depth_write ? GL_TRUE : GL_FALSE);
+                g_tris_rendered += dt;
                 return;
             }
         }

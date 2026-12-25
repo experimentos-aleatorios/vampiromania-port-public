@@ -1523,6 +1523,35 @@ int vog_run_selftest(void) {
                 fails++;
             }
         }
+
+        /* 25. Verify projected ground cursor decal clipper (hugs sloped ridges, rejects walls/backfaces/far) */
+        {
+            const float c[3] = { 0.0f, 0.0f, 0.0f };
+            const float u[3] = { 1.0f, 0.0f, 0.0f };
+            const float v[3] = { 0.0f, 0.0f, 1.0f };
+            const float n[3] = { 0.0f, 1.0f, 0.0f };
+            float uv[12][2], pos[12][3], fade[12];
+            /* Two sloped triangles forming a tent ridge at x=0 (left slopes down -X, right slopes down +X) */
+            const float l0[3] = {-2.0f, -0.4f, -2.0f}, l1[3] = { 0.0f,  0.0f, 2.0f}, l2[3] = {0.0f, 0.0f, -2.0f};
+            const float r0[3] = { 0.0f,  0.0f, -2.0f}, r1[3] = { 0.0f,  0.0f, 2.0f}, r2[3] = {2.0f, -0.4f, 2.0f};
+            /* Vertical 90-deg wall and distant triangle should be rejected */
+            const float w0[3] = { 0.1f, -1.0f, -1.0f}, w1[3] = { 0.1f,  1.0f, -1.0f}, w2[3] = {0.1f,  1.0f, 1.0f};
+            const float f0[3] = {-1.0f,  5.0f, -1.0f}, f1[3] = {-1.0f,  5.0f,  1.0f}, f2[3] = {1.0f,  5.0f, 1.0f};
+            int nl = vog_decal_clip_tri(l0, l1, l2, c, u, v, n, 0.5f, 0.5f, 0.7f, false, uv, pos, fade, 12);
+            bool uv_ok = (nl >= 3);
+            for (int k = 0; k < nl; k++) {
+                if (uv[k][0] < -1e-4f || uv[k][0] > 1.0001f || uv[k][1] < -1e-4f || uv[k][1] > 1.0001f) uv_ok = false;
+            }
+            int nr = vog_decal_clip_tri(r0, r1, r2, c, u, v, n, 0.5f, 0.5f, 0.7f, false, uv, pos, fade, 12);
+            int nw = vog_decal_clip_tri(w0, w1, w2, c, u, v, n, 0.5f, 0.5f, 0.7f, false, uv, pos, fade, 12);
+            int nf = vog_decal_clip_tri(f0, f1, f2, c, u, v, n, 0.5f, 0.5f, 0.7f, false, uv, pos, fade, 12);
+            if (uv_ok && nr >= 3 && nw == 0 && nf == 0) {
+                printf("  [PASS] Projected ground cursor decal clipper verified (ridge L=%d R=%d verts, wall=0, far=0)!\n", nl, nr);
+            } else {
+                printf("  [FAIL] Test 25 cursor decal: nl=%d nr=%d nw=%d nf=%d uv_ok=%d\n", nl, nr, nw, nf, uv_ok);
+                fails++;
+            }
+        }
     }
     _ffreegame();
 

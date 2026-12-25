@@ -334,6 +334,11 @@ extern int32_t   g_max_ent;
 extern float     g_ambient_r, g_ambient_g, g_ambient_b;
 
 /* Scene helpers shared across rt_scene.c, b3d_3ds_loader.c, rt_collision.c */
+int vog_decal_clip_tri(const float p0[3], const float p1[3], const float p2[3],
+                       const float center[3], const float u_axis[3], const float v_axis[3],
+                       const float n_axis[3], float hx, float hy, float hz,
+                       bool double_sided, float out_uv[][2], float out_pos[][3], float out_fade[],
+                       int max_out);
 int32_t vog_ent_alloc(BBEntityKind kind, int32_t parent);
 int32_t vog_surf_alloc(int32_t owner_entity, int32_t brush_id);
 bool vog_ent_effectively_visible(int32_t h);
