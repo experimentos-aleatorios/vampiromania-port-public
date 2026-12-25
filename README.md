@@ -65,15 +65,15 @@ You can point the build at custom locations with `DECOMP_DIR=/path/to/vampiroman
 
 ## Generating & Running with Remastered HD Textures
 
-The port includes `tools/hd_patch.py` and `198` keyed-differential `.vogpatch` files covering:
+The port includes `tools/hd_patch.py` and `200` keyed-differential `.vogpatch` files covering:
 
 - **9 full-screen 16:9 widescreen stills (`1920x1080`)** — main menu, start/save menu, options, in-game options, history, credits, loading screen, CD-ROM prompt, and the comic story-book background (`bg_book_640`), keeping all 4:3 hitboxes and overlays pixel-aligned.
-- **189 HD 2D UI & 3D avatar textures** — main-menu portraits, HUD portraits/bars/icons, mouse cursor, popup frames, menu buttons, save slots, checkboxes/arrows, history thumbnails, credits art/logos, and all 18 3D character, enemy, and shield textures.
+- **191 HD 2D UI, ground-cursor & 3D avatar textures** — main-menu portraits, HUD portraits/bars/icons, mouse cursor, ground selection ring (`mvtarget.png`) & click anchor (`anchor.png`), popup frames, menu buttons, save slots, checkboxes/arrows, history thumbnails, credits art/logos, and all 18 3D character, enemy, and shield textures.
 
 To reconstruct the HD textures locally from your own retail `game/` directory:
 
 ```sh
-# 1. Reconstruct all 198 HD textures into ./hd_gfx/ (gitignored)
+# 1. Reconstruct all 200 HD textures into ./hd_gfx/ (gitignored)
 make hd-apply GAME_DIR=/path/to/game
 
 # 2. (Optional) Verify every patch round-trips and rejects mismatched source files
