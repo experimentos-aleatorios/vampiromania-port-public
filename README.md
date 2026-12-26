@@ -69,7 +69,7 @@ The port includes `tools/hd_patch.py` and `201` keyed-differential `.vogpatch` f
 
 - **9 full-screen 16:9 widescreen stills (`1920x1080`)** — main menu, start/save menu, options, in-game options, history, credits, loading screen, CD-ROM prompt, and the comic story-book background (`bg_book_640`), keeping all 4:3 hitboxes and overlays pixel-aligned.
 - **191 HD 2D UI, ground-cursor & 3D avatar textures** — main-menu portraits, HUD portraits/bars/icons, mouse cursor, ground selection ring (`mvtarget.png`) & click anchor (`anchor.png`), popup frames, menu buttons, save slots, checkboxes/arrows, history thumbnails, credits art/logos, and all 18 3D character, enemy, and shield textures.
-- **1 cryptographic easter-egg overlay (`hd_patches/gfx/bg_book.jpg.vogpatch`)** — keyed to the unused retail `gfx/bg_book.jpg` file, reconstructing the glowing green-aura sorceress graphic for the `shift + / + control!!!` port easter egg below.
+- **1 easter-egg overlay** — reconstructed alongside the rest of the HD pack when running `make hd-apply` for the `shift + / + control` port easter egg below.
 
 To reconstruct all 201 HD textures locally from your own retail `game/` directory:
 
@@ -190,13 +190,12 @@ The original 2002 game includes **7 hidden text cheat codes** built directly int
 
 ---
 
-## Port Easter Egg: `shift + / + control!!!`
+## Port Easter Egg: `shift + / + control`
 
 As a nod to the ***O Beijo do Vampiro*** soap opera (**Episode 2, around the 16-minute mark**), where the characters trigger a supernatural takeover while playing *Vampiromania*, this port adds a tribute easter egg:
 
-- **Command:** Press **`shift + / + control!!!`** in strict order (`Shift`, then `/` while holding `Shift`, then `Ctrl` while holding `Shift + /`). Works anytime without `--cheats` or `--debug`, and supports Left/Right `Shift`, US `/`, Brazilian ABNT2 `/`, Numpad `/`, and Left/Right `Ctrl`.
+- **Command:** Press **`shift + / + control`** in strict order (`Shift`, then `/` while holding `Shift`, then `Ctrl` while holding `Shift + /`). Works anytime without `--cheats` or `--debug`, and supports Left/Right `Shift`, US `/`, Brazilian ABNT2 `/`, Numpad `/`, and Left/Right `Ctrl`.
 - **Effect:** Immediately freezes the live game frame and cuts audio, plays **5 slow, gentle non-strobe white pulses** that briefly crossfade in the recreated glowing green-energy sorceress graphic over the frozen screen, and locks the display in place — the only way out is pressing **`ESC`** or **`Alt+F4`** to exit the application.
-- **Cryptographic asset barrier:** The sorceress graphic is distributed strictly as a keyed-differential patch (`hd_patches/gfx/bg_book.jpg.vogpatch`, diffed and encrypted against the unused retail `gfx/bg_book.jpg`) and unlocked locally when you run `make hd-apply`. If `hd_gfx/` has not been generated yet, a procedural glowing green portal fallback is rendered instead.
 
 ---
 
