@@ -1995,7 +1995,7 @@ void _fupdateworld(float elapsed_time) {
             update_entity_skinning(i);
         }
     }
-    /* Language toggle (L) & Free-Flying Camera (F11 under --cheats) */
+    /* Language toggle (L) & Free-Flying Camera (C under --cheats) */
     vog_lang_tick();
     vog_freecam_tick(false);
     /* Instant click-to-teleport (--tp) runs before collision sweep so teleported avatars don't clip walls */

@@ -603,3 +603,124 @@ void vog_tp_tick(void) {
         }
     }
 }
+
+/* ==========================================================================
+ * Port Easter Egg (Shift -> / -> Ctrl in strict press order)
+ * ==========================================================================
+ * Holding Shift first, then '/' (US '/', Brazilian ABNT2 '/', or Numpad '/')
+ * while holding Shift, then Ctrl while holding Shift+'/' freezes the game,
+ * plays 5 slow, gentle (non-strobe, 1.25 Hz) white surges that briefly
+ * crossfade in the glowing green-aura sorceress graphic over the frozen frame,
+ * and locks the display permanently until ESC or Alt+F4 exits the application.
+ * Works unconditionally (without --cheats or --debug).
+ */
+
+static int  g_easter_key_stage = 0; /* 0=idle, 1=Shift, 2=Shift+Slash, -1=poisoned/latched */
+static bool g_easter_pending   = false;
+
+void vog_easter_egg_reset_input(void) {
+    g_easter_key_stage = 0;
+    g_easter_pending = false;
+}
+
+bool vog_easter_egg_is_pending(void) {
+    return g_easter_pending;
+}
+
+bool vog_easter_egg_consume_pending(void) {
+    bool v = g_easter_pending;
+    g_easter_pending = false;
+    return v;
+}
+
+void vog_easter_egg_on_key_state(bool shift_down, bool slash_down, bool ctrl_down) {
+    if (!shift_down && !slash_down && !ctrl_down) {
+        g_easter_key_stage = 0;
+        return;
+    }
+    switch (g_easter_key_stage) {
+    case 0:
+        if (shift_down && !slash_down && !ctrl_down) {
+            g_easter_key_stage = 1;
+        } else {
+            g_easter_key_stage = -1;
+        }
+        break;
+    case 1:
+        if (!shift_down || ctrl_down) {
+            g_easter_key_stage = -1;
+        } else if (slash_down) {
+            g_easter_key_stage = 2;
+        }
+        break;
+    case 2:
+        if (!shift_down || !slash_down) {
+            g_easter_key_stage = -1;
+        } else if (ctrl_down) {
+            /* Exact ordered chord Shift -> / -> Ctrl achieved! Latch until full release. */
+            g_easter_key_stage = -1;
+            g_easter_pending = true;
+        }
+        break;
+    default: /* -1: wrong order or already triggered; wait until all 3 keys are released */
+        break;
+    }
+}
+
+/* Photosensitive-safe (non-strobe) envelope for the 5 gentle white pulses and
+ * brief crossfade-in of the overlay graphic:
+ *   - 5 smooth sin^2 pulses of 0.80 s each (1.25 Hz, well below the 3 Hz threshold)
+ *   - Moderate soft white wash peak (0.38 .. 0.54, never harsh full-white strobe)
+ *   - Overlay graphic briefly glimpses stronger during each surge and smoothly
+ *     locks to 1.00 across the 5th pulse, then stays completely still forever. */
+void vog_easter_egg_eval_phase(float elapsed_sec, float *out_white_alpha, float *out_art_alpha) {
+    const int   num_pulses = 5;
+    const float pulse_dur  = 0.80f; /* 1.25 Hz -> safe, gentle, non-strobe */
+    const float total_dur  = (float)num_pulses * pulse_dur; /* 4.00 s */
+
+    float w_a = 0.0f;
+    float a_a = 1.0f;
+
+    if (elapsed_sec <= 0.0f) {
+        w_a = 0.0f;
+        a_a = 0.0f;
+    } else if (elapsed_sec < total_dur) {
+        int idx = (int)(elapsed_sec / pulse_dur);
+        if (idx >= num_pulses) idx = num_pulses - 1;
+        float u = (elapsed_sec - (float)idx * pulse_dur) / pulse_dur;
+        if (u < 0.0f) u = 0.0f;
+        if (u > 1.0f) u = 1.0f;
+
+        /* Smooth C1-continuous bell curve sin^2(pi * u) */
+        float s = sinf(3.14159265358979323846f * u);
+        float bell = s * s;
+
+        float peak_white = 0.38f + 0.04f * (float)idx; /* 0.38, 0.42, 0.46, 0.50, 0.54 */
+        w_a = peak_white * bell;
+
+        /* Progressive base + brief crossfade surge on each of the 5 gentle white pulses */
+        static const float base_start[5] = { 0.00f, 0.06f, 0.16f, 0.32f, 0.56f };
+        static const float base_end[5]   = { 0.06f, 0.16f, 0.32f, 0.56f, 1.00f };
+        static const float peek_boost[5] = { 0.14f, 0.20f, 0.24f, 0.26f, 0.28f };
+
+        if (idx < 4) {
+            /* Smoothly ramp baseline across the pulse plus a brief ethereal peek */
+            float smooth_u = 0.5f - 0.5f * cosf(3.14159265358979323846f * u);
+            a_a = base_start[idx] + (base_end[idx] - base_start[idx]) * smooth_u + peek_boost[idx] * bell;
+        } else {
+            /* Final 5th pulse smoothly brings the graphic to solid 1.00 by pulse peak (u=0.55) and holds */
+            float ramp = u / 0.55f;
+            if (ramp > 1.0f) ramp = 1.0f;
+            float smooth_r = 0.5f - 0.5f * cosf(3.14159265358979323846f * ramp);
+            a_a = base_start[4] + (1.0f - base_start[4]) * smooth_r;
+        }
+        if (a_a > 1.0f) a_a = 1.0f;
+        if (a_a < 0.0f) a_a = 0.0f;
+    } else {
+        w_a = 0.0f;
+        a_a = 1.0f;
+    }
+
+    if (out_white_alpha) *out_white_alpha = w_a;
+    if (out_art_alpha)   *out_art_alpha   = a_a;
+}

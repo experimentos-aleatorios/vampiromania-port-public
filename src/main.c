@@ -1552,6 +1552,107 @@ int vog_run_selftest(void) {
                 fails++;
             }
         }
+
+        /* 26. Verify ordered Shift -> / -> Ctrl freeze easter egg (strict press order across
+         *     US '/', Brazilian ABNT2 '/', and Numpad '/', embedded RGBA PNG art decode, and
+         *     5 gentle non-strobe white pulses + brief crossfade locking to solid art_alpha=1) */
+        {
+            bool saved_cheats = g_vog_cfg.cheats;
+            g_vog_cfg.cheats = false; /* Easter egg must work unconditionally without --cheats */
+            vog_input_init();
+
+            static const int wrong_orders[7][3] = {
+                { SDL_SCANCODE_LSHIFT, SDL_SCANCODE_LCTRL, SDL_SCANCODE_SLASH },          /* Shift -> Ctrl -> / */
+                { SDL_SCANCODE_SLASH,  SDL_SCANCODE_LSHIFT, SDL_SCANCODE_LCTRL },         /* / -> Shift -> Ctrl */
+                { SDL_SCANCODE_SLASH,  SDL_SCANCODE_LCTRL,  SDL_SCANCODE_LSHIFT },        /* / -> Ctrl -> Shift */
+                { SDL_SCANCODE_LCTRL,  SDL_SCANCODE_LSHIFT, SDL_SCANCODE_SLASH },         /* Ctrl -> Shift -> / */
+                { SDL_SCANCODE_LCTRL,  SDL_SCANCODE_SLASH,  SDL_SCANCODE_LSHIFT },        /* Ctrl -> / -> Shift */
+                { SDL_SCANCODE_RSHIFT, SDL_SCANCODE_RCTRL,  SDL_SCANCODE_INTERNATIONAL1 },/* RShift -> RCtrl -> ABNT2 / */
+                { SDL_SCANCODE_KP_DIVIDE, SDL_SCANCODE_RSHIFT, SDL_SCANCODE_RCTRL },      /* KP/ -> RShift -> RCtrl */
+            };
+            bool wrong_rejected = true;
+            for (int w = 0; w < 7; w++) {
+                vog_input_on_key(wrong_orders[w][0], true, 0);
+                vog_input_on_key(wrong_orders[w][1], true, 0);
+                vog_input_on_key(wrong_orders[w][2], true, 0);
+                if (vog_easter_egg_is_pending()) wrong_rejected = false;
+                vog_input_on_key(wrong_orders[w][2], false, 0);
+                vog_input_on_key(wrong_orders[w][1], false, 0);
+                vog_input_on_key(wrong_orders[w][0], false, 0);
+            }
+            /* Broken chord (releasing Shift before Ctrl) MUST NOT trigger */
+            vog_input_on_key(SDL_SCANCODE_LSHIFT, true, 0);
+            vog_input_on_key(SDL_SCANCODE_SLASH, true, '/');
+            vog_input_on_key(SDL_SCANCODE_LSHIFT, false, 0);
+            vog_input_on_key(SDL_SCANCODE_LCTRL, true, 0);
+            if (vog_easter_egg_is_pending()) wrong_rejected = false;
+            vog_input_on_key(SDL_SCANCODE_LCTRL, false, 0);
+            vog_input_on_key(SDL_SCANCODE_SLASH, false, 0);
+
+            /* Valid ordered chords: US '/', Brazilian ABNT2 '/', and Numpad '/' */
+            static const int valid_chords[3][3] = {
+                { SDL_SCANCODE_LSHIFT, SDL_SCANCODE_SLASH,          SDL_SCANCODE_LCTRL },
+                { SDL_SCANCODE_RSHIFT, SDL_SCANCODE_INTERNATIONAL1, SDL_SCANCODE_RCTRL },
+                { SDL_SCANCODE_LSHIFT, SDL_SCANCODE_KP_DIVIDE,      SDL_SCANCODE_RCTRL },
+            };
+            bool all_valid_ok = true;
+            for (int v = 0; v < 3; v++) {
+                vog_input_on_key(valid_chords[v][0], true, 0);
+                vog_input_on_key(valid_chords[v][1], true, '/');
+                vog_input_on_key(valid_chords[v][2], true, 0);
+                /* OS key-repeat while held must stay latched (not double-fire after consume) */
+                if (!vog_easter_egg_consume_pending()) all_valid_ok = false;
+                vog_input_on_key(valid_chords[v][2], true, 0);
+                if (vog_easter_egg_is_pending()) all_valid_ok = false;
+                vog_input_on_key(valid_chords[v][2], false, 0);
+                vog_input_on_key(valid_chords[v][1], false, 0);
+                vog_input_on_key(valid_chords[v][0], false, 0);
+            }
+
+            /* Verify reconstructed HD easter-egg RGBA graphic when hd_gfx/ is applied */
+            int aw = 0, ah = 0;
+            bool art_ok = true;
+            char art_path[1200];
+            if (vog_resolve_hd_asset("gfx/bg_book.jpg", art_path, sizeof(art_path))) {
+                uint8_t *art = vog_img_load_rgba(art_path, &aw, &ah);
+                int opaque_px = 0, transp_px = 0;
+                if (art && aw > 0 && ah > 0) {
+                    for (int k = 0; k < aw * ah; k++) {
+                        uint8_t a = art[k * 4 + 3];
+                        if (a > 200) opaque_px++;
+                        else if (a == 0) transp_px++;
+                    }
+                }
+                art_ok = (art != NULL && aw == 448 && ah == 448 &&
+                          art[3] == 0 && opaque_px > 50000 && transp_px > 50000);
+                vog_img_free(art);
+            }
+
+            /* Verify 5 gentle non-strobe white pulses (peak <= 0.55) & final locked state (w=0, art=1) */
+            bool env_ok = true;
+            float max_w = 0.0f;
+            for (int p = 0; p < 5; p++) {
+                float w_valley = -1.0f, a_valley = -1.0f;
+                float w_peak = -1.0f, a_peak = -1.0f;
+                vog_easter_egg_eval_phase((float)p * 0.80f + 0.001f, &w_valley, &a_valley);
+                vog_easter_egg_eval_phase((float)p * 0.80f + 0.40f,  &w_peak,   &a_peak);
+                if (w_valley > 0.02f || w_peak < 0.35f || w_peak > 0.56f || a_peak <= 0.10f) env_ok = false;
+                if (w_peak > max_w) max_w = w_peak;
+            }
+            float w_end = 1.0f, a_end = 0.0f;
+            vog_easter_egg_eval_phase(4.5f, &w_end, &a_end);
+            if (w_end != 0.0f || a_end != 1.0f) env_ok = false;
+
+            g_vog_cfg.cheats = saved_cheats;
+            if (wrong_rejected && all_valid_ok && art_ok && env_ok) {
+                printf("  [PASS] Shift -> / -> Ctrl freeze easter egg verified (7 wrong orders + broken chord rejected, US/ABNT2/KP/ OK, art=%dx%d RGBA, 5 non-strobe pulses max_w=%.2f -> locked)!\n",
+                       aw, ah, max_w);
+            } else {
+                printf("  [FAIL] Test 26 easter egg: wrong_rejected=%d valid=%d art_ok=%d(%dx%d) env_ok=%d\n",
+                       wrong_rejected, all_valid_ok, art_ok, aw, ah, env_ok);
+                fails++;
+            }
+        }
     }
     _ffreegame();
 

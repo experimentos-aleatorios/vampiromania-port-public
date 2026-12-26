@@ -103,6 +103,7 @@ static int sdl_scancode_to_dik(int sc) {
         case SDL_SCANCODE_KP_PERIOD: return 83;
         case SDL_SCANCODE_F11: return 87;
         case SDL_SCANCODE_F12: return 88;
+        case SDL_SCANCODE_INTERNATIONAL1: return 115; /* DIK_ABNT_C1: Brazilian ABNT2 '/' key */
         case SDL_SCANCODE_KP_ENTER: return 156;
         case SDL_SCANCODE_RCTRL: return 157;
         case SDL_SCANCODE_KP_DIVIDE: return 181;
@@ -134,6 +135,7 @@ void vog_input_init(void) {
     g_mouse_dy = 0;
     g_freecam_suspend = false;
     g_select_all_pulse = 0;
+    vog_easter_egg_reset_input();
 }
 
 void vog_input_begin_frame(void) {
@@ -143,10 +145,20 @@ void vog_input_begin_frame(void) {
 void vog_input_on_key(int sdl_scancode, bool down, int unicode_ch) {
     int dik = sdl_scancode_to_dik(sdl_scancode);
     if (dik > 0 && dik < 256) {
-        if (down && !g_key_down[dik]) {
+        bool was_down = (g_key_down[dik] != 0);
+        if (down && !was_down) {
             g_key_hit[dik]++;
         }
         g_key_down[dik] = down ? 1 : 0;
+        /* Track strict Shift -> / -> Ctrl press order on raw hardware key transitions
+         * (supports L/R Shift, US '/', Brazilian ABNT2 '/', Numpad '/', and L/R Ctrl) */
+        if (down != was_down &&
+            (dik == 42 || dik == 54 || dik == 53 || dik == 115 || dik == 181 || dik == 29 || dik == 157)) {
+            bool shift_down = (g_key_down[42] != 0 || g_key_down[54] != 0);
+            bool slash_down = (g_key_down[53] != 0 || g_key_down[115] != 0 || g_key_down[181] != 0);
+            bool ctrl_down  = (g_key_down[29] != 0 || g_key_down[157] != 0);
+            vog_easter_egg_on_key_state(shift_down, slash_down, ctrl_down);
+        }
         /* ESC (DIK_ESCAPE == 1) always works in FreeCam mode to exit/open pause menu:
          * immediately release FreeCam & relative mouse mode so the pause menu works cleanly! */
         if (g_freecam_suspend && dik == 1 && down) {
@@ -184,6 +196,15 @@ bool vog_input_raw_keydown(int dik) {
     vog_gfx_poll_events();
     if (dik <= 0 || dik >= 256) return false;
     return g_key_down[dik] != 0;
+}
+
+void vog_input_on_focus_lost(void) {
+    /* Clear modifier/combo key states on Alt-Tab / focus loss so held keys never stick */
+    g_key_down[42] = g_key_down[54] = 0;
+    g_key_down[53] = g_key_down[115] = g_key_down[181] = 0;
+    g_key_down[56] = g_key_down[184] = 0;
+    g_key_down[29] = g_key_down[157] = 0;
+    vog_easter_egg_reset_input();
 }
 
 void vog_input_set_freecam_suspend(bool active) {

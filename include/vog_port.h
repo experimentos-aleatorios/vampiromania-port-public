@@ -95,6 +95,7 @@ void vog_clock_tick_flip(void);
 void vog_fs_init(const char *game_dir);
 bool vog_resolve_path(const char *bb_path, char *out_buf, size_t out_sz, bool for_write);
 bool vog_resolve_hd_override(const char *resolved_orig_path, char *out_buf, size_t out_sz);
+bool vog_resolve_hd_asset(const char *rel_path, char *out_buf, size_t out_sz);
 const char *vog_get_game_dir(void);
 
 /* Image decoding (pure C11: JPG baseline+progressive, PNG, TGA, BMP) */
@@ -147,6 +148,14 @@ bool vog_freecam_is_active(void);
 void vog_freecam_disable(void);
 void vog_freecam_get_pose(float *x, float *y, float *z, float *pitch, float *yaw);
 
+/* Port easter egg (press Shift -> / -> Ctrl in strict order: freeze, 5 soft white pulses, crossfade & lock) */
+void vog_easter_egg_on_key_state(bool shift_down, bool slash_down, bool ctrl_down);
+void vog_easter_egg_reset_input(void);
+bool vog_easter_egg_is_pending(void);
+bool vog_easter_egg_consume_pending(void);
+void vog_easter_egg_eval_phase(float elapsed_sec, float *out_white_alpha, float *out_art_alpha);
+void vog_gfx_run_easter_freeze(void);
+
 /* Crazy Taxi-style 3D objective arrow (toggled via F8 under --cheats) */
 void vog_arrow_tick(void);
 void vog_arrow_draw_3d(void);
@@ -182,6 +191,7 @@ void vog_input_on_mouse_button(int button, bool down);
 void vog_input_begin_frame(void);
 bool vog_input_raw_keydown(int dik);
 void vog_input_set_freecam_suspend(bool active);
+void vog_input_on_focus_lost(void);
 
 /* Audio (SDL2_mixer) */
 void vog_audio_init(void);

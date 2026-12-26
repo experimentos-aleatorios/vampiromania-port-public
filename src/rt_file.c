@@ -269,20 +269,23 @@ static bool try_hd_in_dir(const char *hd_root, const char *rel_path, char *out_b
     return resolve_ci_components(hd_root, rel_path, out_buf, out_sz, false);
 }
 
+bool vog_resolve_hd_asset(const char *rel_path, char *out_buf, size_t out_sz) {
+    if (!rel_path || !rel_path[0]) return false;
+    if (g_vog_cfg.hd_dir && g_vog_cfg.hd_dir[0]) {
+        return try_hd_in_dir(g_vog_cfg.hd_dir, rel_path, out_buf, out_sz);
+    }
+    char game_hd[1200];
+    path_join(game_hd, sizeof(game_hd), g_game_root, "hd_gfx");
+    if (try_hd_in_dir(game_hd, rel_path, out_buf, out_sz)) return true;
+    if (try_hd_in_dir("hd_gfx", rel_path, out_buf, out_sz)) return true;
+    return false;
+}
+
 bool vog_resolve_hd_override(const char *resolved_orig_path, char *out_buf, size_t out_sz) {
     if (g_vog_cfg.no_hd || !resolved_orig_path || !resolved_orig_path[0]) return false;
     char rel[1024];
     if (!strip_game_root_prefix(resolved_orig_path, rel, sizeof(rel))) return false;
-
-    if (g_vog_cfg.hd_dir && g_vog_cfg.hd_dir[0]) {
-        return try_hd_in_dir(g_vog_cfg.hd_dir, rel, out_buf, out_sz);
-    }
-
-    char game_hd[1200];
-    path_join(game_hd, sizeof(game_hd), g_game_root, "hd_gfx");
-    if (try_hd_in_dir(game_hd, rel, out_buf, out_sz)) return true;
-    if (try_hd_in_dir("hd_gfx", rel, out_buf, out_sz)) return true;
-    return false;
+    return vog_resolve_hd_asset(rel, out_buf, out_sz);
 }
 
 /* ==========================================================================

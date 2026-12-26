@@ -1090,6 +1090,9 @@ void vog_gfx_poll_events(void) {
                    (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
                     ev.window.event == SDL_WINDOWEVENT_RESIZED)) {
             update_viewport();
+        } else if (ev.type == SDL_WINDOWEVENT &&
+                   ev.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+            vog_input_on_focus_lost();
         } else if (ev.type == SDL_KEYDOWN) {
             /* Alt+Enter toggles fullscreen cleanly without leaking Enter into game input! */
             if ((ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_KP_ENTER) &&
@@ -1206,6 +1209,237 @@ void vog_gfx_on_hd_toggle(void) {
     g_outer_bars_need_clear = 3;
 }
 
+static GLuint upload_easter_rgba_tex(const uint8_t *rgba, int w, int h, float *out_umax, float *out_vmax) {
+    int tw = w, th = h;
+    if (!g_gl_caps.has_npot) {
+        tw = next_pow2(w);
+        th = next_pow2(h);
+    }
+    uint8_t *buf = (uint8_t *)calloc((size_t)tw * (size_t)th, 4);
+    if (!buf) return 0;
+    for (int y = 0; y < h; y++) {
+        memcpy(buf + (size_t)y * (size_t)tw * 4, rgba + (size_t)y * (size_t)w * 4, (size_t)w * 4);
+    }
+    GLuint tid = 0;
+    glGenTextures(1, &tid);
+    glBindTexture(GL_TEXTURE_2D, tid);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    GLint wrap = g_gl_caps.has_clamp_to_edge ? GL_CLAMP_TO_EDGE : GL_CLAMP;
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, wrap);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, wrap);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tw, th, 0, GL_RGBA, GL_UNSIGNED_BYTE, buf);
+    free(buf);
+    *out_umax = (float)w / (float)tw;
+    *out_vmax = (float)h / (float)th;
+    return tid;
+}
+
+/* Shift -> / -> Ctrl easter egg:
+ * Freeze the live backbuffer, cut audio, run 5 slow gentle non-strobe white
+ * surges (1.25 Hz) that briefly crossfade in the recreated green-aura sorceress
+ * graphic, and lock permanently until ESC or Alt+F4 exits the application. */
+void vog_gfx_run_easter_freeze(void) {
+    if (g_vog_cfg.headless || !g_gl_caps.gl_active || !g_win || g_win_w <= 0 || g_win_h <= 0) return;
+
+    vog_freecam_disable();
+    _fsoundsysoff();
+    SDL_ShowCursor(SDL_DISABLE);
+
+    /* 1. Capture the frozen live frame from the current GL backbuffer */
+    int bg_w = g_win_w, bg_h = g_win_h;
+    uint8_t *bg_rgba = (uint8_t *)malloc((size_t)bg_w * (size_t)bg_h * 4);
+    GLuint bg_tex = 0;
+    float bg_umax = 1.0f, bg_vmax = 1.0f;
+    if (bg_rgba) {
+        glFinish();
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadBuffer(GL_BACK);
+        glReadPixels(0, 0, bg_w, bg_h, GL_RGBA, GL_UNSIGNED_BYTE, bg_rgba);
+        bg_tex = upload_easter_rgba_tex(bg_rgba, bg_w, bg_h, &bg_umax, &bg_vmax);
+        free(bg_rgba);
+    }
+
+    /* 2. Load the reconstructed RGBA sorceress graphic from hd_gfx/gfx/bg_book.png
+     *    (reconstructed locally via make hd-apply from cryptographic hd_patches/gfx/bg_book.jpg.vogpatch),
+     *    falling back to a procedural glowing green energy vortex if HD patches were not applied yet. */
+    int art_w = 0, art_h = 0;
+    uint8_t *art_rgba = NULL;
+    char art_path[1200];
+    if (vog_resolve_hd_asset("gfx/bg_book.jpg", art_path, sizeof(art_path))) {
+        art_rgba = vog_img_load_rgba(art_path, &art_w, &art_h);
+    }
+    if (!art_rgba || art_w <= 0 || art_h <= 0) {
+        fprintf(stderr, "[EasterEgg] HD easter-egg graphic not applied yet (run 'make hd-apply' to unlock gfx/bg_book.png); using procedural green portal fallback.\n");
+        art_w = 256; art_h = 256;
+        art_rgba = (uint8_t *)calloc((size_t)art_w * (size_t)art_h, 4);
+        if (art_rgba) {
+            for (int y = 0; y < art_h; y++) {
+                float ny = ((float)y + 0.5f) / (float)art_h * 2.0f - 1.0f;
+                for (int x = 0; x < art_w; x++) {
+                    float nx = ((float)x + 0.5f) / (float)art_w * 2.0f - 1.0f;
+                    float r = sqrtf(nx * nx * 1.18f + ny * ny);
+                    float ang = atan2f(ny, nx);
+                    float swirl = 0.06f * sinf(ang * 7.0f + r * 9.0f);
+                    float d = fabsf(r + swirl - 0.66f);
+                    float ring = expf(-(d * d) / 0.022f);
+                    float core = (r < 0.72f) ? (0.45f * expf(-(r * r) / 0.36f)) : 0.0f;
+                    float a = ring + core;
+                    if (a > 1.0f) a = 1.0f;
+                    if (a < 0.02f) a = 0.0f;
+                    float cr = 0.35f + 0.65f * ring * ring;
+                    float cg = 0.95f + 0.05f * ring;
+                    float cb = 0.28f + 0.55f * ring * ring;
+                    size_t idx = ((size_t)y * (size_t)art_w + (size_t)x) * 4;
+                    art_rgba[idx + 0] = (uint8_t)(cr * 255.0f);
+                    art_rgba[idx + 1] = (uint8_t)(cg * 255.0f);
+                    art_rgba[idx + 2] = (uint8_t)(cb * 255.0f);
+                    art_rgba[idx + 3] = (uint8_t)(a * 255.0f);
+                }
+            }
+        }
+    }
+    GLuint art_tex = 0;
+    float art_umax = 1.0f, art_vmax = 1.0f;
+    if (art_rgba && art_w > 0 && art_h > 0) {
+        art_tex = upload_easter_rgba_tex(art_rgba, art_w, art_h, &art_umax, &art_vmax);
+    }
+    vog_img_free(art_rgba);
+
+    /* Flush any pre-existing queued SDL events */
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_QUIT) {
+            if (bg_tex) glDeleteTextures(1, &bg_tex);
+            if (art_tex) glDeleteTextures(1, &art_tex);
+            vog_debug_shutdown();
+            vog_movie_shutdown();
+            vog_audio_shutdown();
+            vog_gfx_shutdown();
+            _fend();
+        }
+    }
+
+    fprintf(stderr, "[EasterEgg] Shift -> / -> Ctrl triggered! Screen frozen (press ESC or Alt+F4 to exit).\n");
+
+    uint32_t t0 = SDL_GetTicks();
+    bool exit_now = false;
+    while (!exit_now) {
+        while (SDL_PollEvent(&ev)) {
+            if (ev.type == SDL_QUIT) {
+                exit_now = true;
+            } else if (ev.type == SDL_KEYDOWN && !ev.key.repeat) {
+                if (ev.key.keysym.sym == SDLK_ESCAPE) {
+                    exit_now = true;
+                } else if (ev.key.keysym.sym == SDLK_F4 && (ev.key.keysym.mod & KMOD_ALT) != 0) {
+                    exit_now = true;
+                }
+            } else if (ev.type == SDL_WINDOWEVENT &&
+                       (ev.window.event == SDL_WINDOWEVENT_SIZE_CHANGED ||
+                        ev.window.event == SDL_WINDOWEVENT_RESIZED)) {
+                update_viewport();
+            }
+        }
+        if (exit_now) break;
+
+        float elapsed = (float)(SDL_GetTicks() - t0) * 0.001f;
+        float white_alpha = 0.0f, art_alpha = 1.0f;
+        vog_easter_egg_eval_phase(elapsed, &white_alpha, &art_alpha);
+
+        glPushAttrib(GL_ALL_ATTRIB_BITS);
+        glDisable(GL_DEPTH_TEST);
+        glDisable(GL_LIGHTING);
+        glDisable(GL_FOG);
+        glDisable(GL_CULL_FACE);
+        glDisable(GL_SCISSOR_TEST);
+        glViewport(0, 0, g_win_w, g_win_h);
+        glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT);
+
+        glMatrixMode(GL_PROJECTION);
+        glPushMatrix();
+        glLoadIdentity();
+        glOrtho(0.0, (double)g_win_w, (double)g_win_h, 0.0, -1.0, 1.0);
+        glMatrixMode(GL_MODELVIEW);
+        glPushMatrix();
+        glLoadIdentity();
+
+        /* Layer 1: Frozen game framebuffer (glReadPixels row 0 is bottom -> flip V) */
+        if (bg_tex) {
+            glEnable(GL_TEXTURE_2D);
+            glDisable(GL_BLEND);
+            glBindTexture(GL_TEXTURE_2D, bg_tex);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+            glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            glBegin(GL_QUADS);
+            glTexCoord2f(0.0f,    bg_vmax); glVertex2f(0.0f,         0.0f);
+            glTexCoord2f(bg_umax, bg_vmax); glVertex2f((float)g_win_w, 0.0f);
+            glTexCoord2f(bg_umax, 0.0f);    glVertex2f((float)g_win_w, (float)g_win_h);
+            glTexCoord2f(0.0f,    0.0f);    glVertex2f(0.0f,         (float)g_win_h);
+            glEnd();
+        }
+
+        /* Layer 2: Centered glowing green-aura sorceress graphic crossfading over frozen screen */
+        if (art_tex && art_alpha > 0.002f) {
+            int vx = 0, vy = 0, vw = g_win_w, vh = g_win_h;
+            if (g_is_3d_mode) {
+                vog_gfx_get_viewport(&vx, &vy, &vw, &vh);
+            } else {
+                vog_gfx_get_2d_viewport(&vx, &vy, &vw, &vh);
+            }
+            float cx = (float)vx + (float)vw * 0.5f;
+            float cy = (float)(g_win_h - vy - vh) + (float)vh * 0.5f;
+            float side = (float)((vh < vw) ? vh : vw) * 0.86f;
+            float x0 = cx - side * 0.5f, y0 = cy - side * 0.5f;
+            float x1 = cx + side * 0.5f, y1 = cy + side * 0.5f;
+
+            glEnable(GL_TEXTURE_2D);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glBindTexture(GL_TEXTURE_2D, art_tex);
+            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+            glColor4f(1.0f, 1.0f, 1.0f, art_alpha);
+            glBegin(GL_QUADS);
+            glTexCoord2f(0.0f,     0.0f);     glVertex2f(x0, y0);
+            glTexCoord2f(art_umax, 0.0f);     glVertex2f(x1, y0);
+            glTexCoord2f(art_umax, art_vmax); glVertex2f(x1, y1);
+            glTexCoord2f(0.0f,     art_vmax); glVertex2f(x0, y1);
+            glEnd();
+        }
+
+        /* Layer 3: Gentle non-strobe white crossfade surge */
+        if (white_alpha > 0.002f) {
+            glDisable(GL_TEXTURE_2D);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColor4f(1.0f, 1.0f, 1.0f, white_alpha);
+            glBegin(GL_QUADS);
+            glVertex2f(0.0f,           0.0f);
+            glVertex2f((float)g_win_w, 0.0f);
+            glVertex2f((float)g_win_w, (float)g_win_h);
+            glVertex2f(0.0f,           (float)g_win_h);
+            glEnd();
+        }
+
+        glPopMatrix();
+        glMatrixMode(GL_PROJECTION);
+        glPopMatrix();
+        glPopAttrib();
+
+        SDL_GL_SwapWindow(g_win);
+        SDL_Delay(16);
+    }
+
+    if (bg_tex) glDeleteTextures(1, &bg_tex);
+    if (art_tex) glDeleteTextures(1, &art_tex);
+    vog_debug_shutdown();
+    vog_movie_shutdown();
+    vog_audio_shutdown();
+    vog_gfx_shutdown();
+    _fend();
+}
+
 void _fflip(int32_t vwait) {
     (void)vwait;
     vog_gfx_poll_events();
@@ -1249,6 +1483,11 @@ void _fflip(int32_t vwait) {
     }
     if (g_vog_cfg.smoke_frames > 0 && g_flip_count + 1 >= g_vog_cfg.smoke_frames && g_vog_cfg.dump_frame) {
         dump_framebuffer_ppm(g_vog_cfg.dump_frame);
+    }
+    /* Trigger Shift -> / -> Ctrl freeze easter egg once the complete backbuffer frame is ready */
+    if (vog_easter_egg_is_pending() && !g_vog_cfg.headless && g_gl_caps.gl_active && g_win) {
+        (void)vog_easter_egg_consume_pending();
+        vog_gfx_run_easter_freeze();
     }
     if (g_gl_caps.gl_active && g_win) {
         SDL_GL_SwapWindow(g_win);
